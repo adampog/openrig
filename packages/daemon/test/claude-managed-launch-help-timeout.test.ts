@@ -67,7 +67,7 @@ describe("ClaudeManagedLaunch capability query timeout (#260)", () => {
   });
 
   it("refuses an empty successful help as unavailable options", async () => {
-    expect(await prepare("exit 0")).toMatchObject({ ok: false, message: "Claude permission options are unavailable; selection was not changed." });
+    expect(await prepare("exit 0")).toMatchObject({ ok: false, message: expect.stringMatching(/^Claude permission options are unavailable; selection was not changed\. Probed: .*\/bin\/claude --help$/) });
   });
 
   it("refuses a requested mode the installed help does not advertise", async () => {
