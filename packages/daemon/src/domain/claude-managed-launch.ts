@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { accessSync, closeSync, constants, openSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
@@ -40,6 +40,19 @@ export interface ClaudeLaunchTarget {
 interface TargetSnapshot {
   nodeId: string; runtime: string; cwd: string | null; bindingId: string | null;
   session: string | null; pane: string | null; generation: string | null;
+}
+
+/** A mise shim is a symlink to the mise binary, which dispatches on argv[0]; its realpath is
+ * `mise`, not Claude. Resolve those to the real Claude via `mise which`, or else execute the
+ * shim path itself. Anything else keeps its realpath. */
+function resolveClaudeCandidate(candidate: string, cwd: string, env: Record<string, string>): string {
+  const real = realpathSync(candidate);
+  if (path.basename(real) !== "mise" && !/[\\/]mise[\\/]shims[\\/]/.test(candidate)) return real;
+  try {
+    const found = execFileSync(path.basename(real) === "mise" ? real : "mise", ["which", "claude"], { cwd, env, encoding: "utf8", timeout: 5000 }).trim();
+    if (path.isAbsolute(found)) { accessSync(found, constants.X_OK); if (statSync(found).isFile()) return realpathSync(found); }
+  } catch { /* fall through to the shim path */ }
+  return candidate;
 }
 
 /** The kernel runs a file as a script only when its first two bytes are `#!`. A managed launch's frozen executable is
@@ -295,7 +308,7 @@ export class ClaudeManagedLaunch {
       if (!path.isAbsolute(candidate)) continue;
       try { accessSync(candidate, constants.X_OK); if (!statSync(candidate).isFile()) continue; }
       catch { continue; }
-      executable = realpathSync(candidate); break;
+      executable = resolveClaudeCandidate(candidate, cwd, env); break;
     }
     if (!executable) throw new Error("Claude managed launch executable is unavailable on the intended PATH; no fallback was selected.");
     const identity = (file: string) => {
@@ -357,7 +370,12 @@ export class ClaudeManagedLaunch {
         (error, stdout) => error ? reject(new Error("Claude managed capability query failed; no fallback was selected.")) : resolve(stdout));
     });
     assertCurrent();
-    validateNativePermissionSelection("claude-code", mode, parseClaudePermissionModes(help));
+    const modes = parseClaudePermissionModes(help);
+    // Name the probed file: a wrong executable (e.g. a version manager) otherwise looks like a bare option failure.
+    if (!modes && mode !== "floor" && mode !== "full_bypass") {
+      throw new Error(`Claude permission options are unavailable; selection was not changed. Probed: ${context.executable} --help`);
+    }
+    validateNativePermissionSelection("claude-code", mode, modes);
     const generation = target.generation ?? before.generation;
     const identity: Record<string, string> = { OPENRIG_NODE_ID: target.nodeId, OPENRIG_RUNTIME: "claude-code",
       ...(before.session ? { OPENRIG_SESSION_NAME: before.session } : {}),
